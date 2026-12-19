@@ -27,8 +27,19 @@ struct ContentView: View {
         }
         lastCommand = "Sent: \(name). Listen to each bud to check."
     }
+    // Likely Sleepbuds first, then strongest signal (nearest) first.
+    private var sortedBuds: [Bud] {
+        bluetooth.buds.sorted { a, b in
+            if a.likely != b.likely { return a.likely }
+            return (a.rssi ?? -200) > (b.rssi ?? -200)
+        }
+    }
     private func statusLine(_ bud: Bud) -> String {
-        guard bud.connected else { return bud.message }
+        guard bud.connected else {
+            let tag = bud.likely ? "" : "Probably not Sleepbuds. "
+            let signal = bud.rssi.map { String($0) + " dBm · " } ?? ""
+            return tag + signal + bud.message
+        }
         var parts = ["Connected"]
         if let battery = bud.battery { parts.append("Battery \(battery)%") }
         parts.append(bud.message)
@@ -48,14 +59,14 @@ struct ContentView: View {
                         if bluetooth.scanning { bluetooth.stopScan() } else { bluetooth.scan() }
                     }
                     Toggle("Also show other nearby Bluetooth devices", isOn: $bluetooth.showAllDevices)
-                    if bluetooth.buds.count > 1 {
-                        Button("Connect all") { bluetooth.connectAll() }
+                    if bluetooth.buds.filter(\.likely).count > 1 {
+                        Button("Connect all Sleepbuds") { bluetooth.connectAll() }
                     }
                     if bluetooth.buds.isEmpty {
                         Text(bluetooth.scanning ? "Scanning…" : "No earbuds detected yet.")
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(bluetooth.buds) { bud in
+                    ForEach(sortedBuds) { bud in
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(bud.name).font(.headline)

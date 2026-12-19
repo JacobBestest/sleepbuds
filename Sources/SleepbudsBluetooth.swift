@@ -12,6 +12,8 @@ struct Bud: Identifiable {
     var audio: Data?
     var settings: Data?
     var message = "Detected"
+    var likely = true       // looks like Sleepbuds (name, services or Bose manufacturer ID)
+    var rssi: Int?          // signal strength in dBm; closer to 0 means nearer the phone
     var capacity: TumbleDeviceProperties?
     var diagnosticMessage: String?
     var diagnosticAttempted = false
@@ -82,7 +84,7 @@ final class SleepbudsBluetooth: NSObject, ObservableObject, CBCentralManagerDele
         addLog("Scan started")
         // Buds already connected to this phone don't advertise, so ask the system for them.
         for p in central.retrieveConnectedPeripherals(withServices: BudProtocol.knownServices) {
-            consider(p, name: p.name ?? "", services: BudProtocol.knownServices)
+            consider(p, name: p.name ?? "", services: BudProtocol.knownServices, manufacturer: nil, rssi: nil)
         }
         central.scanForPeripherals(withServices: nil)
     }
@@ -93,7 +95,7 @@ final class SleepbudsBluetooth: NSObject, ObservableObject, CBCentralManagerDele
         connectAttempts[id] = 0
         startConnect(id)
     }
-    func connectAll() { for bud in buds where !bud.connected { connect(bud.id) } }
+    func connectAll() { for bud in buds where bud.likely && !bud.connected { connect(bud.id) } }
     private func startConnect(_ id: UUID) {
         guard let p = peripherals[id] else { return }
         let attempt = (connectAttempts[id] ?? 0) + 1
@@ -215,19 +217,30 @@ final class SleepbudsBluetooth: NSObject, ObservableObject, CBCentralManagerDele
     func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String : Any], rssi RSSI: NSNumber) {
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? p.name ?? ""
         let services = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
-        consider(p, name: name, services: services)
+        let mfrData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
+        let mfr: Int? = (mfrData?.count ?? 0) >= 2 ? Int(mfrData![mfrData!.startIndex]) | (Int(mfrData![mfrData!.startIndex + 1]) << 8) : nil
+        consider(p, name: name, services: services, manufacturer: mfr, rssi: RSSI.intValue == 127 ? nil : RSSI.intValue)
     }
-    // Recognise buds by name ("Bose" too, as the reference tool does) or by the services they advertise.
-    private func consider(_ p: CBPeripheral, name: String, services: [CBUUID]) {
+    // Recognise buds by name ("Bose" too, as the reference tool does), by the services they
+    // advertise, or by Bose's Bluetooth company ID (0x009E) in the advertisement.
+    private func consider(_ p: CBPeripheral, name: String, services: [CBUUID], manufacturer: Int?, rssi: Int?) {
         let lower = name.lowercased()
         let looksLikeBuds = ["sleepbud", "drowsy", "bose"].contains(where: { lower.contains($0) })
             || services.contains(where: { BudProtocol.knownServices.contains($0) })
-        guard looksLikeBuds || (showAllDevices && !name.isEmpty) else { return }
+            || manufacturer == 0x009E
+        guard looksLikeBuds || showAllDevices else { return }
         peripherals[p.identifier] = p
         if !buds.contains(where: { $0.id == p.identifier }) {
-            buds.append(Bud(id: p.identifier, name: name.isEmpty ? "Sleepbuds (unnamed)" : name))
-            let shown = name.isEmpty ? "unnamed device" : name
-            addLog("Found \(shown) …\(p.identifier.uuidString.suffix(4))")
+            let tail = String(p.identifier.uuidString.suffix(4))
+            let fallback = looksLikeBuds ? "Sleepbuds (unnamed)" : "Unnamed device …" + tail
+            var bud = Bud(id: p.identifier, name: name.isEmpty ? fallback : name)
+            bud.likely = looksLikeBuds
+            bud.rssi = rssi
+            buds.append(bud)
+            let signal = rssi.map { String($0) + " dBm" } ?? "no signal info"
+            let maker = manufacturer.map { String(format: "0x%04x", $0) } ?? "none"
+            let flag = looksLikeBuds ? ", LIKELY BUDS" : ""
+            addLog("Found \(bud.name) …\(tail) (\(signal), maker \(maker)\(flag))")
         }
     }
     func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
